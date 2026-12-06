@@ -5,6 +5,9 @@ It starts as an installable web app (PWA) and will grow into a desktop and tray 
 
 **Live app:** https://vamsikrishnakaranam.github.io/focus-timer/
 Open it in Edge or Chrome and choose **Install** in the address bar to get it as a Windows app.
+On a phone, open the link and choose **Add to Home screen**.
+
+The **Mini timer ⧉** button (Edge and Chrome only) opens a small window that stays on top of everything else.
 
 ## Goals
 
@@ -19,8 +22,8 @@ Open it in Edge or Chrome and choose **Install** in the address bar to get it as
 2. **Timer and tasks** *(done)* – visual countdown with several styles (pie, bar, sand clock, water clock),
    one-click presets and custom focus blocks, task list with labels, gentle or loud alerts
    that escalate and can't be dismissed in one click.
-3. **Keep time in view** – always-on-top mini window, optional "time is passing" nudges,
-   popup after inactivity, simple history of what you did (stored locally).
+3. **Keep time in view** *(done)* – always-on-top mini window, optional "time is passing" nudges,
+   reminder when nothing has been running for a while, simple history of what you did (stored locally).
 4. **Desktop and tray app** – wrap the same code in Tauri for a tray icon, stronger
    always-on-top, start with Windows and system-wide idle detection.
 

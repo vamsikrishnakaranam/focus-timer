@@ -4,15 +4,26 @@ import { VISUALS, type Visual, type VisualId } from './visuals'
 import { BUILTIN_PRESETS, describePlan, loadCustomPresets, saveCustomPresets } from './presets'
 import { TaskStore, labelColor, type Task } from './tasks'
 import { Alerter, type AlertSettings } from './alerts'
-import { logSession } from './history'
+import { logSession, loadSessions, clearSessions, summarize, rangeStart, type Range } from './history'
+import { miniSupported, openMini, type MiniParts } from './mini'
 import { load, save } from './storage'
 import { h } from './dom'
 
 // ---------- state ----------
 interface Settings extends AlertSettings {
   visual: VisualId
+  nudgeMin: number // 0 = off
+  idleRemindMin: number // 0 = off
 }
-const settings: Settings = { visual: 'pie', mode: 'gentle', escalate: true, volume: 0.6, ...load('settings', {}) }
+const settings: Settings = {
+  visual: 'pie',
+  mode: 'gentle',
+  escalate: true,
+  volume: 0.6,
+  nudgeMin: 0,
+  idleRemindMin: 15,
+  ...load('settings', {}),
+}
 if (!(settings.visual in VISUALS)) settings.visual = 'pie'
 
 let customPresets = loadCustomPresets()
@@ -20,6 +31,7 @@ const savedTimer = load<TimerState | null>('timer', null)
 const timer = new Timer(savedTimer ?? idleState(BUILTIN_PRESETS[2]))
 const tasks = new TaskStore()
 const alerter = new Alerter(settings)
+let historyRange: Range = 'today'
 
 function saveSettings() {
   save('settings', settings)
@@ -39,6 +51,7 @@ const stylesEl = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Co
 const presetsEl = h('div', { class: 'presets' })
 const customEl = h('details', { class: 'custom' })
 const settingsEl = h('div', { class: 'settings' })
+const toastEl = h('div', { class: 'toast', role: 'status', hidden: true })
 
 const timerCard = h(
   'section',
@@ -61,25 +74,29 @@ const taskList = h('ul', { class: 'task-list' })
 const doneList = h('ul', { class: 'task-list done' })
 const doneDetails = h('details', { class: 'done-details' }, h('summary', {}), doneList)
 const labelOptions = h('datalist', { id: 'labels' })
-const tasksCard = h(
-  'section',
-  { class: 'card tasks-card' },
-  h('h2', {}, 'Tasks'),
-  taskForm,
-  labelOptions,
-  taskList,
-  doneDetails,
-)
+const tasksCard = h('section', { class: 'card tasks-card' }, h('h2', {}, 'Tasks'), taskForm, labelOptions, taskList, doneDetails)
+const historyCard = h('section', { class: 'card history-card' })
 
 const overlay = h('div', { class: 'alert-overlay', hidden: true, role: 'alertdialog', 'aria-modal': 'true' })
 
-app.append(h('main', { class: 'layout' }, timerCard, tasksCard), overlay)
+app.append(
+  h('main', { class: 'layout' }, timerCard, h('div', { class: 'side' }, tasksCard, historyCard)),
+  overlay,
+  toastEl,
+)
 
 // ---------- countdown visual ----------
 let visual: Visual
+let mini: MiniParts | null = null
+let miniVisual: Visual | null = null
+
 function mountVisual() {
   visual = VISUALS[settings.visual].create()
   visualWrap.replaceChildren(visual.el)
+  if (mini) {
+    miniVisual = VISUALS[settings.visual].create()
+    mini.visualWrap.replaceChildren(miniVisual.el)
+  }
   render()
 }
 
@@ -108,25 +125,61 @@ function renderStyles() {
 // ---------- controls ----------
 function startPlan(plan: Plan) {
   alerter.unlock()
+  idleReminder = false
   timer.start(plan)
 }
 
-function renderControls() {
+type Btn = { label: string; run: () => void; cls?: string }
+
+function controlButtons(compact: boolean): Btn[] {
   const s = timer.state
-  const btn = (label: string, onClick: () => void, cls = '') =>
-    h('button', { type: 'button', class: `btn ${cls}`, onClick }, label)
-  const items: HTMLElement[] = []
-  if (s.status === 'idle') {
-    items.push(btn(`Start ${s.plan.name}`, () => startPlan(s.plan), 'primary big'))
-  } else if (s.status === 'running') {
-    items.push(btn('Pause', () => timer.pause(), 'big'))
-    items.push(btn('+5 min', () => timer.addMinutes(5)))
-    items.push(btn('Stop', () => timer.stop(), 'quiet'))
-  } else if (s.status === 'paused') {
-    items.push(btn('Resume', () => (alerter.unlock(), timer.resume()), 'primary big'))
-    items.push(btn('Stop', () => timer.stop(), 'quiet'))
+  if (s.status === 'idle') return [{ label: compact ? 'Start' : `Start ${s.plan.name}`, run: () => startPlan(s.plan), cls: 'primary big' }]
+  if (s.status === 'running')
+    return [
+      { label: 'Pause', run: () => timer.pause(), cls: 'big' },
+      { label: '+5', run: () => timer.addMinutes(5) },
+      ...(compact ? [] : [{ label: 'Stop', run: () => timer.stop(), cls: 'quiet' }]),
+    ]
+  if (s.status === 'paused')
+    return [
+      { label: 'Resume', run: () => (alerter.unlock(), timer.resume()), cls: 'primary big' },
+      ...(compact ? [] : [{ label: 'Stop', run: () => timer.stop(), cls: 'quiet' }]),
+    ]
+  return []
+}
+
+function buttonsIn(doc: Document, list: Btn[], extraCls = ''): HTMLButtonElement[] {
+  return list.map((b) => {
+    const el = doc.createElement('button')
+    el.type = 'button'
+    el.className = `btn ${b.cls ?? ''} ${extraCls}`.trim()
+    el.textContent = b.label
+    el.addEventListener('click', () => {
+      alerter.unlock()
+      b.run()
+    })
+    return el
+  })
+}
+
+function renderControls() {
+  const items = buttonsIn(document, controlButtons(false))
+  if (miniSupported()) {
+    items.push(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: mini ? 'btn active-toggle' : 'btn',
+          title: 'A small timer window that stays on top of your other windows',
+          onClick: () => void toggleMini(),
+        },
+        mini ? 'Close mini timer' : 'Mini timer ⧉',
+      ),
+    )
   }
   controlsEl.replaceChildren(...items)
+  if (mini) mini.controls.replaceChildren(...buttonsIn(mini.win.document, controlButtons(true), 'small'))
 }
 
 function renderPresets() {
@@ -164,10 +217,7 @@ function renderPresets() {
           '×',
         ),
     )
-  presetsEl.replaceChildren(
-    ...BUILTIN_PRESETS.map((p) => chip(p, false)),
-    ...customPresets.map((p) => chip(p, true)),
-  )
+  presetsEl.replaceChildren(...BUILTIN_PRESETS.map((p) => chip(p, false)), ...customPresets.map((p) => chip(p, true)))
 }
 
 function renderCustomForm() {
@@ -209,6 +259,24 @@ function renderCustomForm() {
   customEl.replaceChildren(h('summary', {}, 'Custom focus block…'), form)
 }
 
+function minuteSelect(label: string, value: number, options: number[], onPick: (v: number) => void, offLabel = 'Off') {
+  return h(
+    'label',
+    { class: 'setting' },
+    h('span', {}, label),
+    h(
+      'select',
+      {
+        onChange: (e: Event) => {
+          onPick(Number((e.target as HTMLSelectElement).value))
+          saveSettings()
+        },
+      },
+      ...options.map((m) => h('option', { value: m, selected: m === value }, m === 0 ? offLabel : `${m} min`)),
+    ),
+  )
+}
+
 function renderSettings() {
   const modeBtn = (mode: AlertSettings['mode'], label: string) =>
     h(
@@ -227,26 +295,31 @@ function renderSettings() {
       label,
     )
   settingsEl.replaceChildren(
-    h('div', { class: 'setting' }, h('span', {}, 'Alert'), h('div', { class: 'segmented' }, modeBtn('gentle', 'Gentle chime'), modeBtn('loud', 'Loud beeps'), modeBtn('silent', 'Silent'))),
+    h(
+      'div',
+      { class: 'setting' },
+      h('span', {}, 'Alert'),
+      h('div', { class: 'segmented' }, modeBtn('gentle', 'Gentle chime'), modeBtn('loud', 'Loud beeps'), modeBtn('silent', 'Silent')),
+    ),
     settings.mode === 'silent'
       ? h('p', { class: 'setting-note' }, 'Visual only: the screen flashes and a silent notification appears. No sound.')
       : h(
-      'label',
-      { class: 'setting' },
-      h('span', {}, 'Volume'),
-      h('input', {
-        type: 'range',
-        min: 0.1,
-        max: 1,
-        step: 0.05,
-        value: settings.volume,
-        onChange: (e: Event) => {
-          settings.volume = Number((e.target as HTMLInputElement).value)
-          saveSettings()
-          alerter.preview(settings.mode)
-        },
-      }),
-    ),
+          'label',
+          { class: 'setting' },
+          h('span', {}, 'Volume'),
+          h('input', {
+            type: 'range',
+            min: 0.1,
+            max: 1,
+            step: 0.05,
+            value: settings.volume,
+            onChange: (e: Event) => {
+              settings.volume = Number((e.target as HTMLInputElement).value)
+              saveSettings()
+              alerter.preview(settings.mode)
+            },
+          }),
+        ),
     h(
       'label',
       { class: 'setting check' },
@@ -260,6 +333,11 @@ function renderSettings() {
       }),
       h('span', {}, settings.mode === 'silent' ? 'Flash harder if I ignore it' : 'Get louder if I ignore it'),
     ),
+    minuteSelect('Nudge me every', settings.nudgeMin, [0, 5, 10, 15, 20, 30], (v) => (settings.nudgeMin = v)),
+    minuteSelect('Remind me if nothing is running for', settings.idleRemindMin, [0, 5, 10, 15, 30, 60], (v) => {
+      settings.idleRemindMin = v
+      scheduleIdleReminder()
+    }),
   )
 }
 
@@ -279,6 +357,11 @@ function renderTaskForm() {
 
 function labelChip(label: string) {
   return label ? h('span', { class: 'label', style: { '--c': labelColor(label) } }, label) : null
+}
+
+function startTask(t: Task) {
+  timer.setTask(t.id)
+  if (timer.state.status === 'idle') startPlan(timer.state.plan)
 }
 
 function taskItem(t: Task) {
@@ -302,10 +385,7 @@ function taskItem(t: Task) {
           type: 'button',
           class: 'btn small primary',
           title: s.status === 'idle' ? `Start ${s.plan.name} on this task` : 'Switch the running timer to this task',
-          onClick: () => {
-            timer.setTask(t.id)
-            if (timer.state.status === 'idle') startPlan(timer.state.plan)
-          },
+          onClick: () => startTask(t),
         },
         isCurrent && s.status !== 'idle' ? 'Now' : s.status === 'idle' ? '▶ Start' : 'Switch',
       ),
@@ -329,65 +409,256 @@ function taskItem(t: Task) {
 function renderTasks() {
   const open = tasks.tasks.filter((t) => !t.done)
   const done = tasks.tasks.filter((t) => t.done)
-  taskList.replaceChildren(
-    ...(open.length ? open.map(taskItem) : [h('li', { class: 'empty' }, 'Add one small task. Then press ▶ Start.')]),
-  )
+  taskList.replaceChildren(...(open.length ? open.map(taskItem) : [h('li', { class: 'empty' }, 'Add one small task. Then press ▶ Start.')]))
   doneList.replaceChildren(...done.slice().reverse().map(taskItem))
   doneDetails.hidden = done.length === 0
   doneDetails.querySelector('summary')!.textContent = `Done (${done.length})`
   labelOptions.replaceChildren(...tasks.labels().map((l) => h('option', { value: l })))
 }
 
-// ---------- alert overlay ----------
-let urgentTimer = 0
-function showOverlay() {
-  const s = timer.state
-  const task = tasks.get(s.taskId)
-  const btn = (label: string, onClick: () => void, cls = '') =>
-    h('button', { type: 'button', class: `btn big ${cls}`, onClick: () => { alerter.unlock(); onClick() } }, label)
-  const choices: HTMLElement[] = []
-  let heading: string
-  if (s.phase === 'focus') {
-    const last = !timer.hasMoreRounds()
-    heading = last && s.plan.rounds > 1 ? 'Cycle complete! 🎉' : 'Focus block done 🎉'
-    if (s.plan.breakMin > 0) choices.push(btn(`Take a ${s.plan.breakMin} min break`, () => timer.startBreak(), 'primary'))
-    choices.push(btn(`Keep going: ${s.plan.focusMin} more min`, () => timer.startNextFocus(), s.plan.breakMin > 0 ? '' : 'primary'))
-    if (s.plan.focusMin !== 5) choices.push(btn('5 more minutes', () => timer.addMinutes(5)))
-    if (task && !task.done)
-      choices.push(btn('Task finished ✓', () => { tasks.setDone(task.id, true); timer.setTask(null); timer.stop() }))
-  } else {
-    heading = 'Break is over ⏰'
-    const next = Math.min(s.round + 1, s.plan.rounds)
-    choices.push(btn(`Start focus (round ${next} of ${s.plan.rounds})`, () => timer.startNextFocus(), 'primary'))
-    choices.push(btn('5 more minutes of break', () => timer.addMinutes(5)))
-  }
-  choices.push(btn('Stop for now', () => timer.stop(), 'quiet'))
-  overlay.replaceChildren(
+// ---------- history ----------
+let confirmClear = false
+let confirmTimer = 0
+function renderHistory() {
+  const from = rangeStart(historyRange)
+  const sum = summarize(loadSessions(), from)
+  const tasksDone = tasks.tasks.filter((t) => t.done && (t.doneAt ?? 0) >= from).length
+  const hours = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`)
+  const rangeBtn = (r: Range, label: string) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: historyRange === r ? 'seg active' : 'seg',
+        'aria-pressed': String(historyRange === r),
+        onClick: () => {
+          historyRange = r
+          renderHistory()
+        },
+      },
+      label,
+    )
+  const max = Math.max(1, ...sum.byLabel.map((l) => l.minutes))
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+  const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+
+  historyCard.replaceChildren(h('div', { class: 'history-inner' },
+    h('div', { class: 'history-head' }, h('h2', {}, 'History'), h('div', { class: 'segmented' }, rangeBtn('today', 'Today'), rangeBtn('week', '7 days'), rangeBtn('all', 'All'))),
     h(
       'div',
-      { class: 'alert-box' },
-      h('h2', {}, heading),
-      task ? h('p', { class: 'alert-task' }, task.title) : null,
-      h('p', { class: 'alert-ask' }, settings.mode === 'silent' ? "What's next? Pick one to close this." : "What's next? Pick one to silence the alert."),
-      h('div', { class: 'alert-choices' }, ...choices),
+      { class: 'stats' },
+      h('div', { class: 'stat' }, h('strong', {}, hours(sum.minutes)), h('span', {}, 'focused')),
+      h('div', { class: 'stat' }, h('strong', {}, String(sum.blocks)), h('span', {}, sum.blocks === 1 ? 'block' : 'blocks')),
+      h('div', { class: 'stat' }, h('strong', {}, String(tasksDone)), h('span', {}, tasksDone === 1 ? 'task done' : 'tasks done')),
     ),
-  )
-  overlay.hidden = false
-  document.body.classList.add('alerting')
-  clearTimeout(urgentTimer)
-  overlay.classList.remove('urgent')
-  // Ignored for 30 seconds: the flashing gets stronger (on top of any sound).
-  if (settings.escalate) urgentTimer = window.setTimeout(() => overlay.classList.add('urgent'), 30_000)
-  ;(choices[0] as HTMLButtonElement).focus()
-  alerter.start(heading, task ? task.title : 'Pick what to do next.')
+    sum.byLabel.length > 0 &&
+      h(
+        'div',
+        { class: 'by-label' },
+        ...sum.byLabel.map((l) =>
+          h(
+            'div',
+            { class: 'label-row' },
+            h('span', { class: 'label-name' }, l.label),
+            h('span', { class: 'label-bar' }, h('span', { style: { width: `${(100 * l.minutes) / max}%`, '--c': l.label === 'No label' ? '#8a8da6' : labelColor(l.label) } })),
+            h('span', { class: 'label-min' }, hours(l.minutes)),
+          ),
+        ),
+      ),
+    sum.blocks === 0
+      ? h('p', { class: 'empty' }, historyRange === 'today' ? 'No focus blocks yet today. A 5 minute one counts!' : 'No focus blocks in this range yet.')
+      : h(
+          'div',
+          { class: 'days' },
+          ...sum.byDay.map((d) =>
+            h(
+              'div',
+              { class: 'day' },
+              h('h4', {}, dayFmt.format(new Date(d.day))),
+              h(
+                'ul',
+                { class: 'session-list' },
+                ...d.sessions.map((s) =>
+                  h(
+                    'li',
+                    {},
+                    h('span', { class: 'session-time' }, timeFmt.format(new Date(s.start))),
+                    h('span', { class: 'session-min' }, `${s.minutes} min`),
+                    h('span', { class: 'session-title' }, s.title || 'Focus block'),
+                    labelChip(s.label),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+    loadSessions().length > 0 &&
+      h(
+        'button',
+        {
+          type: 'button',
+          class: confirmClear ? 'btn small danger' : 'btn small quiet',
+          onClick: () => {
+            if (confirmClear) clearSessions()
+            confirmClear = !confirmClear
+            renderHistory()
+            // The "are you sure" state only lasts a few seconds.
+            clearTimeout(confirmTimer)
+            if (confirmClear)
+              confirmTimer = window.setTimeout(() => {
+                confirmClear = false
+                renderHistory()
+              }, 5000)
+          },
+        },
+        confirmClear ? 'Click again to erase all history' : 'Clear history',
+      ),
+  ))
 }
 
-function hideOverlay() {
-  clearTimeout(urgentTimer)
-  overlay.classList.remove('urgent')
-  overlay.hidden = true
-  document.body.classList.remove('alerting')
-  alerter.stop()
+// ---------- prompts (timer alert and idle reminder) ----------
+interface Prompt {
+  kind: 'timer' | 'idle'
+  heading: string
+  task?: string
+  ask: string
+  choices: Btn[]
+}
+
+let idleReminder = false
+let nextIdleAt = 0
+
+function scheduleIdleReminder(fromNow = settings.idleRemindMin) {
+  nextIdleAt = fromNow > 0 ? Date.now() + fromNow * 60_000 : 0
+}
+
+function currentPrompt(): Prompt | null {
+  const s = timer.state
+  const ask = settings.mode === 'silent' ? "What's next? Pick one to close this." : "What's next? Pick one to silence the alert."
+  if (s.status === 'alerting') {
+    const task = tasks.get(s.taskId)
+    const choices: Btn[] = []
+    let heading: string
+    if (s.phase === 'focus') {
+      const last = !timer.hasMoreRounds()
+      heading = last && s.plan.rounds > 1 ? 'Cycle complete! 🎉' : 'Focus block done 🎉'
+      if (s.plan.breakMin > 0) choices.push({ label: `Take a ${s.plan.breakMin} min break`, run: () => timer.startBreak(), cls: 'primary' })
+      choices.push({ label: `Keep going: ${s.plan.focusMin} more min`, run: () => timer.startNextFocus(), cls: s.plan.breakMin > 0 ? '' : 'primary' })
+      if (s.plan.focusMin !== 5) choices.push({ label: '5 more minutes', run: () => timer.addMinutes(5) })
+      if (task && !task.done)
+        choices.push({
+          label: 'Task finished ✓',
+          run: () => {
+            tasks.setDone(task.id, true)
+            timer.setTask(null)
+            timer.stop()
+          },
+        })
+    } else {
+      heading = 'Break is over ⏰'
+      const next = Math.min(s.round + 1, s.plan.rounds)
+      choices.push({ label: `Start focus (round ${next} of ${s.plan.rounds})`, run: () => timer.startNextFocus(), cls: 'primary' })
+      choices.push({ label: '5 more minutes of break', run: () => timer.addMinutes(5) })
+    }
+    choices.push({ label: 'Stop for now', run: () => timer.stop(), cls: 'quiet' })
+    return { kind: 'timer', heading, task: task?.title, ask, choices }
+  }
+  if (idleReminder && s.status === 'idle') {
+    const next = tasks.tasks.find((t) => !t.done)
+    const dismiss = (minutes: number) => () => {
+      idleReminder = false
+      scheduleIdleReminder(minutes)
+      syncPrompt()
+    }
+    const choices: Btn[] = [{ label: 'Just start: 5 min', run: () => startPlan(BUILTIN_PRESETS[0]), cls: 'primary' }]
+    if (next) choices.push({ label: `Start “${next.title.slice(0, 40)}”`, run: () => startTask(next) })
+    choices.push({ label: 'Remind me in 15 min', run: dismiss(15) })
+    choices.push({
+      label: 'Turn these reminders off',
+      cls: 'quiet',
+      run: () => {
+        settings.idleRemindMin = 0
+        saveSettings()
+        renderSettings()
+        dismiss(0)()
+      },
+    })
+    return {
+      kind: 'idle',
+      heading: `Nothing running for ${settings.idleRemindMin} min 👀`,
+      task: next ? `Next up: ${next.title}` : undefined,
+      ask: 'Want to start something small?',
+      choices,
+    }
+  }
+  return null
+}
+
+let urgentTimer = 0
+let promptShown = false
+function syncPrompt() {
+  const p = currentPrompt()
+  if (!p) {
+    if (promptShown) {
+      promptShown = false
+      clearTimeout(urgentTimer)
+      overlay.classList.remove('urgent')
+      overlay.hidden = true
+      document.body.classList.remove('alerting')
+      alerter.stop()
+    }
+    if (mini) {
+      mini.prompt.replaceChildren()
+      mini.root.classList.remove('alerting')
+    }
+    return
+  }
+  const box = (doc: Document, compact: boolean) => {
+    const wrap = doc.createElement('div')
+    wrap.className = compact ? 'mini-alert' : 'alert-box'
+    const head = doc.createElement(compact ? 'strong' : 'h2')
+    head.textContent = p.heading
+    wrap.append(head)
+    if (p.task && !compact) {
+      const t = doc.createElement('p')
+      t.className = 'alert-task'
+      t.textContent = p.task
+      wrap.append(t)
+    }
+    if (!compact) {
+      const a = doc.createElement('p')
+      a.className = 'alert-ask'
+      a.textContent = p.ask
+      wrap.append(a)
+    }
+    const c = doc.createElement('div')
+    c.className = 'alert-choices'
+    c.append(...buttonsIn(doc, compact ? p.choices.filter((x) => x.cls !== 'quiet').slice(0, 3) : p.choices, compact ? 'small' : 'big'))
+    wrap.append(c)
+    return wrap
+  }
+  overlay.replaceChildren(box(document, false))
+  if (mini) {
+    mini.prompt.replaceChildren(box(mini.win.document, true))
+    mini.root.classList.add('alerting')
+  }
+  if (!promptShown) {
+    promptShown = true
+    overlay.hidden = false
+    document.body.classList.add('alerting')
+    overlay.querySelector<HTMLButtonElement>('button')?.focus()
+    clearTimeout(urgentTimer)
+    overlay.classList.remove('urgent')
+    if (p.kind === 'idle') {
+      // A reminder, not an alarm: one soft ping and a notification, no repeating sound.
+      alerter.nudge(p.heading, p.task ?? p.ask, true)
+      return
+    }
+    alerter.start(p.heading, p.task ?? p.ask)
+    overlay.classList.remove('urgent')
+    // Ignored for 30 seconds: the flashing gets stronger (on top of any sound).
+    if (settings.escalate) urgentTimer = window.setTimeout(() => overlay.classList.add('urgent'), 30_000)
+  }
 }
 
 // Escape must not quietly dismiss the alert.
@@ -395,13 +666,76 @@ overlay.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') e.preventDefault()
 })
 
+// ---------- mini timer ----------
+async function toggleMini() {
+  if (mini) {
+    mini.win.close()
+    return
+  }
+  mini = await openMini(() => {
+    mini = null
+    miniVisual = null
+    renderControls()
+  })
+  if (!mini) return
+  mountVisual()
+  renderControls()
+  syncPrompt()
+}
+
+// ---------- nudges ----------
+let nudgeKey = ''
+let nudgeCount = 0
+let toastTimer = 0
+
+function showToast(text: string) {
+  toastEl.textContent = text
+  toastEl.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => (toastEl.hidden = true), 7000)
+}
+
+function flash(el: HTMLElement) {
+  el.classList.remove('flash')
+  void el.offsetWidth // restart the animation
+  el.classList.add('flash')
+}
+
+function checkNudge() {
+  const s = timer.state
+  if (s.status !== 'running' || settings.nudgeMin <= 0) return
+  const remaining = timer.remaining()
+  const elapsedMin = (s.durationMs - remaining) / 60_000
+  const count = Math.floor(elapsedMin / settings.nudgeMin)
+  const key = `${s.startedAt}:${s.durationMs}:${settings.nudgeMin}`
+  if (key !== nudgeKey) {
+    nudgeKey = key
+    nudgeCount = count
+    return
+  }
+  if (count > nudgeCount) {
+    nudgeCount = count
+    if (remaining < 60_000) return // the end alert is about to fire anyway
+    const passed = Math.round(elapsedMin)
+    const text = `⏳ ${passed} min passed · ${formatMs(remaining)} left`
+    showToast(text)
+    flash(timerCard)
+    if (mini) flash(mini.root)
+    alerter.nudge(s.phase === 'focus' ? 'Focus check-in' : 'Break check-in', text, document.hidden && !mini)
+  }
+}
+
 // ---------- render loop ----------
 let titleFlip = false
 function render() {
   const s = timer.state
   const remaining = timer.remaining()
-  document.body.dataset.phase = s.phase
-  document.body.dataset.status = s.status
+  const running = s.status === 'running'
+  for (const body of [document.body, mini?.win.document.body]) {
+    if (!body) continue
+    body.dataset.phase = s.phase
+    body.dataset.status = s.status
+  }
   phaseEl.textContent = s.status === 'idle' ? 'Ready' : s.phase === 'focus' ? 'Focus' : 'Break'
   roundEl.textContent = s.plan.rounds > 1 && s.status !== 'idle' ? `Round ${s.round} of ${s.plan.rounds}` : s.plan.name
   const task = tasks.get(s.taskId)
@@ -414,11 +748,17 @@ function render() {
     ),
   )
   timeEl.textContent = formatMs(remaining)
-  visual?.update(timer.fraction(), s.status === 'running')
+  visual?.update(timer.fraction(), running)
 
-  if (s.status === 'alerting') {
+  if (mini) {
+    mini.time.textContent = formatMs(remaining)
+    mini.task.textContent = s.phase === 'break' && s.status !== 'idle' ? 'Break' : task?.title ?? (s.status === 'idle' ? 'Ready' : 'Focus')
+    miniVisual?.update(timer.fraction(), running)
+  }
+
+  if (promptShown) {
     titleFlip = !titleFlip
-    document.title = titleFlip ? "⏰ Time's up!" : '👉 Pick what is next'
+    document.title = titleFlip ? (s.status === 'alerting' ? "⏰ Time's up!" : '👀 Start something?') : '👉 Pick what is next'
   } else if (s.status === 'idle') {
     document.title = 'Focus Timer'
   } else {
@@ -439,19 +779,22 @@ timer.onChange((s, prev) => {
       title: task?.title ?? '',
       label: task?.label ?? '',
     })
+    renderHistory()
   }
-  if (s.status === 'alerting' && prev.status !== 'alerting') showOverlay()
-  if (s.status !== 'alerting' && prev.status === 'alerting') hideOverlay()
+  if (s.status === 'idle' && prev.status !== 'idle') scheduleIdleReminder()
+  if (s.status !== 'idle') idleReminder = false
   if (s.status !== prev.status || s.taskId !== prev.taskId || s.plan !== prev.plan) {
     renderControls()
     renderPresets()
     renderTasks()
   }
+  syncPrompt()
   render()
 })
 
 tasks.onChange(() => {
   renderTasks()
+  renderHistory()
   render()
 })
 
@@ -459,6 +802,12 @@ tasks.onChange(() => {
 // the engine works from the stored end time.
 setInterval(() => {
   timer.tick()
+  checkNudge()
+  if (timer.state.status === 'idle' && !idleReminder && nextIdleAt > 0 && Date.now() >= nextIdleAt) {
+    idleReminder = true
+    nextIdleAt = 0
+    syncPrompt()
+  }
   render()
 }, 250)
 
@@ -470,6 +819,8 @@ renderCustomForm()
 renderSettings()
 renderTaskForm()
 renderTasks()
+renderHistory()
 mountVisual()
+scheduleIdleReminder()
 timer.tick()
-if (timer.state.status === 'alerting') showOverlay()
+syncPrompt()

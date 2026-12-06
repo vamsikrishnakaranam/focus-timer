@@ -67,6 +67,21 @@ export class Alerter {
     this.notification = null
   }
 
+  /** A small, soft "time is passing" ping. Never escalates. */
+  nudge(title: string, body: string, notify: boolean): void {
+    if (this.settings.mode !== 'silent' && this.ctx) {
+      if (this.ctx.state === 'suspended') void this.ctx.resume()
+      this.tone(784, this.ctx.currentTime, 0.6, this.settings.volume * 0.3, 'sine') // G5
+    }
+    if (notify && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(title, { body, tag: 'focus-timer-nudge', silent: true, icon: 'icon-192.png' })
+      } catch {
+        // Ignore: the on-screen nudge still shows.
+      }
+    }
+  }
+
   /** Play one sample of a sound, for the settings preview. */
   preview(mode: AlertMode): void {
     this.unlock()
