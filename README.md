@@ -1,0 +1,39 @@
+# Focus Timer
+
+An ADHD-friendly timer for Windows that keeps time in view and is hard to ignore.
+It starts as an installable web app (PWA) and will grow into a desktop and tray app.
+
+**Live app:** https://vamsikrishnakaranam.github.io/focus-timer/
+Open it in Edge or Chrome and choose **Install** in the address bar to get it as a Windows app.
+
+## Goals
+
+- Make it easier to **start** tasks.
+- Keep a simple **task list**.
+- Fight **time blindness** by keeping passing time visible.
+- Run customizable **Pomodoro-style** focus blocks.
+
+## Plan
+
+1. **Setup** – project skeleton, installable PWA, GitHub Pages deploy. *(done)*
+2. **Timer and tasks** – visual countdown with several styles (pie, bar, sand clock, water clock),
+   one-click presets and custom focus blocks, task list with labels, gentle or loud alerts
+   that escalate and can't be dismissed in one click.
+3. **Keep time in view** – always-on-top mini window, optional "time is passing" nudges,
+   popup after inactivity, simple history of what you did (stored locally).
+4. **Desktop and tray app** – wrap the same code in Tauri for a tray icon, stronger
+   always-on-top, start with Windows and system-wide idle detection.
+
+## Development
+
+```bash
+npm install
+npm run dev      # local dev server
+npm run build    # production build into dist/
+```
+
+Pushing to `main` builds and deploys to GitHub Pages automatically.
+
+## Tech
+
+TypeScript, Vite and vite-plugin-pwa. No framework.
