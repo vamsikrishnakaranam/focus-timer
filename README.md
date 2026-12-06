@@ -16,7 +16,7 @@ Open it in Edge or Chrome and choose **Install** in the address bar to get it as
 ## Plan
 
 1. **Setup** – project skeleton, installable PWA, GitHub Pages deploy. *(done)*
-2. **Timer and tasks** – visual countdown with several styles (pie, bar, sand clock, water clock),
+2. **Timer and tasks** *(done)* – visual countdown with several styles (pie, bar, sand clock, water clock),
    one-click presets and custom focus blocks, task list with labels, gentle or loud alerts
    that escalate and can't be dismissed in one click.
 3. **Keep time in view** – always-on-top mini window, optional "time is passing" nudges,
@@ -36,4 +36,6 @@ Pushing to `main` builds and deploys to GitHub Pages automatically.
 
 ## Tech
 
-TypeScript, Vite and vite-plugin-pwa. No framework.
+TypeScript, Vite and vite-plugin-pwa. No framework. Tests use Vitest (`npm test`).
+
+Everything (tasks, presets, settings, history) is stored in your browser's local storage on this device.
