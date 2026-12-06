@@ -227,8 +227,10 @@ function renderSettings() {
       label,
     )
   settingsEl.replaceChildren(
-    h('div', { class: 'setting' }, h('span', {}, 'Alert'), h('div', { class: 'segmented' }, modeBtn('gentle', 'Gentle chime'), modeBtn('loud', 'Loud beeps'))),
-    h(
+    h('div', { class: 'setting' }, h('span', {}, 'Alert'), h('div', { class: 'segmented' }, modeBtn('gentle', 'Gentle chime'), modeBtn('loud', 'Loud beeps'), modeBtn('silent', 'Silent'))),
+    settings.mode === 'silent'
+      ? h('p', { class: 'setting-note' }, 'Visual only: the screen flashes and a silent notification appears. No sound.')
+      : h(
       'label',
       { class: 'setting' },
       h('span', {}, 'Volume'),
@@ -256,7 +258,7 @@ function renderSettings() {
           saveSettings()
         },
       }),
-      h('span', {}, 'Get louder if I ignore it'),
+      h('span', {}, settings.mode === 'silent' ? 'Flash harder if I ignore it' : 'Get louder if I ignore it'),
     ),
   )
 }
@@ -337,6 +339,7 @@ function renderTasks() {
 }
 
 // ---------- alert overlay ----------
+let urgentTimer = 0
 function showOverlay() {
   const s = timer.state
   const task = tasks.get(s.taskId)
@@ -349,7 +352,7 @@ function showOverlay() {
     heading = last && s.plan.rounds > 1 ? 'Cycle complete! 🎉' : 'Focus block done 🎉'
     if (s.plan.breakMin > 0) choices.push(btn(`Take a ${s.plan.breakMin} min break`, () => timer.startBreak(), 'primary'))
     choices.push(btn(`Keep going: ${s.plan.focusMin} more min`, () => timer.startNextFocus(), s.plan.breakMin > 0 ? '' : 'primary'))
-    choices.push(btn('5 more minutes', () => timer.addMinutes(5)))
+    if (s.plan.focusMin !== 5) choices.push(btn('5 more minutes', () => timer.addMinutes(5)))
     if (task && !task.done)
       choices.push(btn('Task finished ✓', () => { tasks.setDone(task.id, true); timer.setTask(null); timer.stop() }))
   } else {
@@ -365,17 +368,23 @@ function showOverlay() {
       { class: 'alert-box' },
       h('h2', {}, heading),
       task ? h('p', { class: 'alert-task' }, task.title) : null,
-      h('p', { class: 'alert-ask' }, "What's next? Pick one to silence the alert."),
+      h('p', { class: 'alert-ask' }, settings.mode === 'silent' ? "What's next? Pick one to close this." : "What's next? Pick one to silence the alert."),
       h('div', { class: 'alert-choices' }, ...choices),
     ),
   )
   overlay.hidden = false
   document.body.classList.add('alerting')
+  clearTimeout(urgentTimer)
+  overlay.classList.remove('urgent')
+  // Ignored for 30 seconds: the flashing gets stronger (on top of any sound).
+  if (settings.escalate) urgentTimer = window.setTimeout(() => overlay.classList.add('urgent'), 30_000)
   ;(choices[0] as HTMLButtonElement).focus()
   alerter.start(heading, task ? task.title : 'Pick what to do next.')
 }
 
 function hideOverlay() {
+  clearTimeout(urgentTimer)
+  overlay.classList.remove('urgent')
   overlay.hidden = true
   document.body.classList.remove('alerting')
   alerter.stop()

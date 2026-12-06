@@ -111,6 +111,7 @@ input[type='number'], .task-form input, .custom-form input {
 .settings { display: flex; flex-direction: column; gap: 0.6rem; align-items: center; margin-top: 0.75rem; }
 .setting { display: flex; align-items: center; gap: 0.6rem; color: var(--muted); }
 .setting input[type='range'] { accent-color: var(--accent); width: 160px; }
+.setting-note { color: var(--muted); font-size: 0.85rem; margin: 0; max-width: 320px; }
 .setting.check input { accent-color: var(--accent); width: 18px; height: 18px; }
 
 /* ---- tasks ---- */
@@ -143,7 +144,9 @@ input[type='number'], .task-form input, .custom-form input {
 }
 .alert-overlay[hidden] { display: none; }
 @keyframes pulse { 50% { background: color-mix(in srgb, var(--accent) 45%, rgba(10, 10, 16, 0.8)); } }
-@media (prefers-reduced-motion: reduce) { .alert-overlay { animation: none; } }
+.alert-overlay.urgent { animation: urgent 0.7s steps(2, jump-none) infinite; }
+@keyframes urgent { 50% { background: color-mix(in srgb, var(--accent) 85%, rgba(10, 10, 16, 0.6)); } }
+@media (prefers-reduced-motion: reduce) { .alert-overlay, .alert-overlay.urgent { animation: none; } }
 .alert-box {
   background: var(--card); border: 3px solid var(--accent); border-radius: 22px; padding: 2rem;
   max-width: 460px; width: 100%; text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);

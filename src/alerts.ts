@@ -1,7 +1,8 @@
 // Alert sounds and notifications. Sounds are generated with Web Audio, so there
 // are no audio files to load.
 
-export type AlertMode = 'gentle' | 'loud'
+// 'silent' = visual only: the full-screen alert and a silent notification, no sound.
+export type AlertMode = 'gentle' | 'loud' | 'silent'
 
 export interface AlertSettings {
   mode: AlertMode
@@ -14,6 +15,7 @@ const ESCALATE_AFTER_MS = 30_000
 export class Alerter {
   private ctx: AudioContext | null = null
   private timer: number | null = null
+  private running = false
   private startedAt = 0
   private settings: AlertSettings
   private notification: Notification | null = null
@@ -36,14 +38,20 @@ export class Alerter {
   }
 
   get active(): boolean {
-    return this.timer !== null
+    return this.running
   }
 
   start(title: string, body: string): void {
     this.stop()
     this.startedAt = Date.now()
+    this.running = true
     this.notify(title, body)
+    if (this.settings.mode === 'silent') return
     const loop = () => {
+      if (this.settings.mode === 'silent') {
+        this.timer = window.setTimeout(loop, 1000)
+        return
+      }
       const { mode, interval } = this.currentLevel()
       this.play(mode)
       this.timer = window.setTimeout(loop, interval)
@@ -54,6 +62,7 @@ export class Alerter {
   stop(): void {
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
+    this.running = false
     this.notification?.close()
     this.notification = null
   }
@@ -76,7 +85,7 @@ export class Alerter {
 
   private play(mode: AlertMode, boost = this.active ? this.currentLevel().boost : 0): void {
     const ctx = this.ctx
-    if (!ctx) return
+    if (!ctx || mode === 'silent') return
     if (ctx.state === 'suspended') void ctx.resume()
     const base = this.settings.volume
     const vol = Math.min(1, base + (1 - base) * boost)
@@ -110,6 +119,7 @@ export class Alerter {
         body,
         tag: 'focus-timer',
         requireInteraction: true,
+        silent: this.settings.mode === 'silent',
         icon: 'icon-192.png',
       })
       this.notification.onclick = () => window.focus()
