@@ -1,11 +1,18 @@
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-// Served from https://<user>.github.io/focus-timer/ on GitHub Pages
+// The Tauri CLI sets TAURI_ENV_PLATFORM when it builds the desktop app.
+const desktop = !!process.env.TAURI_ENV_PLATFORM
+
+// Web: served from https://<user>.github.io/focus-timer/ on GitHub Pages.
+// Desktop: served from the app itself, with no service worker.
 export default defineConfig({
-  base: '/focus-timer/',
+  base: desktop ? '/' : '/focus-timer/',
+  clearScreen: false,
+  server: { port: 5173, strictPort: true },
   plugins: [
     VitePWA({
+      disable: desktop,
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg'],
       workbox: { importScripts: ['sw-extra.js'] },

@@ -7,6 +7,11 @@ It starts as an installable web app (PWA) and will grow into a desktop and tray 
 Open it in Edge or Chrome and choose **Install** in the address bar to get it as a Windows app.
 On a phone, open the link and choose **Add to Home screen**.
 
+**Windows app:** download the latest `-setup.exe` from
+[Releases](https://github.com/vamsikrishnakaranam/focus-timer/releases) and run it. The app lives in
+the system tray, can start with Windows, has an always-on-top **Mini mode**, brings itself to the
+front when time is up, and asks "Still with me?" if you leave the PC during a focus block.
+
 The **Mini timer ⧉** button (Edge and Chrome only) opens a small window that stays on top of everything else.
 
 ## Goals
@@ -24,7 +29,7 @@ The **Mini timer ⧉** button (Edge and Chrome only) opens a small window that s
    that escalate and can't be dismissed in one click.
 3. **Keep time in view** *(done)* – always-on-top mini window, optional "time is passing" nudges,
    reminder when nothing has been running for a while, simple history of what you did (stored locally).
-4. **Desktop and tray app** – wrap the same code in Tauri for a tray icon, stronger
+4. **Desktop and tray app** *(done)* – wrap the same code in Tauri for a tray icon, stronger
    always-on-top, start with Windows and system-wide idle detection.
 
 ## Development
@@ -37,8 +42,21 @@ npm run build    # production build into dist/
 
 Pushing to `main` builds and deploys to GitHub Pages automatically.
 
+### Desktop app (Tauri)
+
+Needs [Rust](https://rustup.rs) and the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for Windows. Then:
+
+```bash
+npm run tauri dev     # run the desktop app with hot reload
+npm run tauri build   # build the installer into src-tauri/target/release/bundle/
+```
+
+You don't need Rust just to get the app: GitHub Actions builds the Windows installer
+(`.github/workflows/desktop.yml`), and pushing a tag like `v0.1.0` publishes it as a release.
+
 ## Tech
 
-TypeScript, Vite and vite-plugin-pwa. No framework. Tests use Vitest (`npm test`).
+TypeScript, Vite and vite-plugin-pwa, no framework. The desktop app wraps the same code with Tauri 2 (Rust). Tests use Vitest (`npm test`).
 
 Everything (tasks, presets, settings, history) is stored in your browser's local storage on this device.

@@ -7,6 +7,7 @@ import { Alerter, type AlertSettings } from './alerts'
 import { logSession, loadSessions, clearSessions, summarize, rangeStart, type Range } from './history'
 import { miniSupported, openMini, type MiniParts } from './mini'
 import { load, save } from './storage'
+import * as desktop from './desktop'
 import { h } from './dom'
 
 // ---------- state ----------
@@ -15,6 +16,7 @@ interface Settings extends AlertSettings {
   nudgeMin: number // 0 = off
   idleRemindMin: number // 0 = off
   awayReminder: boolean // notify when leaving the app while a focus block runs
+  awayMin: number // desktop: ask "still with me?" after this long without input during focus; 0 = off
 }
 const settings: Settings = {
   visual: 'pie',
@@ -25,6 +27,7 @@ const settings: Settings = {
   idleRemindMin: 15,
   // On by default on phones and tablets, where leaving the app is the usual way to drift.
   awayReminder: window.matchMedia('(pointer: coarse)').matches,
+  awayMin: 5,
   ...load('settings', {}),
 }
 if (!(settings.visual in VISUALS)) settings.visual = 'pie'
@@ -167,7 +170,21 @@ function buttonsIn(doc: Document, list: Btn[], extraCls = ''): HTMLButtonElement
 
 function renderControls() {
   const items = buttonsIn(document, controlButtons(false))
-  if (miniSupported()) {
+  if (desktop.isDesktop) {
+    const on = desktop.isCompact()
+    items.push(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: on ? 'btn active-toggle mini-toggle' : 'btn mini-toggle',
+          title: 'Shrink to a small window that stays on top of your other windows',
+          onClick: () => void toggleCompact(),
+        },
+        on ? 'Full window' : 'Mini mode ⧉',
+      ),
+    )
+  } else if (miniSupported()) {
     items.push(
       h(
         'button',
@@ -298,6 +315,7 @@ function renderSettings() {
       label,
     )
   settingsEl.replaceChildren(
+    ...nodes(
     h(
       'div',
       { class: 'setting' },
@@ -336,6 +354,23 @@ function renderSettings() {
       }),
       h('span', {}, settings.mode === 'silent' ? 'Flash harder if I ignore it' : 'Get louder if I ignore it'),
     ),
+    desktop.isDesktop &&
+      h(
+        'label',
+        { class: 'setting check' },
+        h('input', {
+          type: 'checkbox',
+          checked: autostartOn,
+          onChange: (e: Event) => {
+            autostartOn = (e.target as HTMLInputElement).checked
+            void desktop.setAutostart(autostartOn)
+          },
+        }),
+        h('span', {}, 'Start with Windows (in the tray)'),
+      ),
+    desktop.isDesktop &&
+      minuteSelect("Ask if I'm away from the PC during focus for", settings.awayMin, [0, 2, 5, 10, 15], (v) => (settings.awayMin = v)),
+    !desktop.isDesktop &&
     h(
       'label',
       { class: 'setting check' },
@@ -355,7 +390,12 @@ function renderSettings() {
       settings.idleRemindMin = v
       scheduleIdleReminder()
     }),
+  ),
   )
+}
+
+function nodes(...items: (Node | false | null | undefined)[]): Node[] {
+  return items.filter((x): x is Node => !!x)
 }
 
 // ---------- tasks ----------
@@ -535,7 +575,7 @@ function renderHistory() {
 
 // ---------- prompts (timer alert and idle reminder) ----------
 interface Prompt {
-  kind: 'timer' | 'idle'
+  kind: 'timer' | 'idle' | 'away'
   heading: string
   task?: string
   ask: string
@@ -543,6 +583,9 @@ interface Prompt {
 }
 
 let idleReminder = false
+let awayPrompt = false
+let userPresent = true // desktop: false while the PC has had no input for a while
+let autostartOn = false
 let nextIdleAt = 0
 
 function scheduleIdleReminder(fromNow = settings.idleRemindMin) {
@@ -579,6 +622,24 @@ function currentPrompt(): Prompt | null {
     }
     choices.push({ label: 'Stop for now', run: () => timer.stop(), cls: 'quiet' })
     return { kind: 'timer', heading, task: task?.title, ask, choices }
+  }
+  if (awayPrompt && s.status === 'running') {
+    const task = tasks.get(s.taskId)
+    const close = () => {
+      awayPrompt = false
+      syncPrompt()
+    }
+    return {
+      kind: 'away',
+      heading: 'Still with me? 👋',
+      task: task ? `Focus: ${task.title}` : undefined,
+      ask: `No keyboard or mouse for ${settings.awayMin}+ min, and the timer is still running (${formatMs(timer.remaining())} left).`,
+      choices: [
+        { label: "I'm back, keep going", run: close, cls: 'primary' },
+        { label: 'Pause the timer', run: () => (timer.pause(), close()) },
+        { label: 'Stop for now', run: () => (timer.stop(), close()), cls: 'quiet' },
+      ],
+    }
   }
   if (idleReminder && s.status === 'idle') {
     const next = tasks.tasks.find((t) => !t.done)
@@ -623,6 +684,7 @@ function syncPrompt() {
       overlay.hidden = true
       document.body.classList.remove('alerting')
       alerter.stop()
+      void desktop.releaseFront()
     }
     if (mini) {
       mini.prompt.replaceChildren()
@@ -666,7 +728,8 @@ function syncPrompt() {
     overlay.querySelector<HTMLButtonElement>('button')?.focus()
     clearTimeout(urgentTimer)
     overlay.classList.remove('urgent')
-    if (p.kind === 'idle') {
+    void desktop.bringToFront(p.kind === 'timer')
+    if (p.kind !== 'timer') {
       // A reminder, not an alarm: one soft ping and a notification, no repeating sound.
       alerter.nudge(p.heading, p.task ?? p.ask, true)
       return
@@ -803,12 +866,21 @@ function render() {
 
   if (promptShown) {
     titleFlip = !titleFlip
-    document.title = titleFlip ? (s.status === 'alerting' ? "⏰ Time's up!" : '👀 Start something?') : '👉 Pick what is next'
+    document.title = titleFlip ? (s.status === 'alerting' ? "⏰ Time's up!" : '👀 Check in') : '👉 Pick what is next'
   } else if (s.status === 'idle') {
     document.title = 'Focus Timer'
   } else {
     const label = s.phase === 'focus' ? task?.title ?? 'Focus' : 'Break'
     document.title = `${formatMs(remaining)} ${s.status === 'paused' ? '⏸ ' : ''}· ${label}`
+  }
+  if (desktop.isDesktop) {
+    const tip =
+      s.status === 'idle'
+        ? 'Focus Timer: ready'
+        : s.status === 'alerting'
+          ? "Focus Timer: time's up!"
+          : `${formatMs(remaining)} left · ${s.phase === 'focus' ? task?.title ?? 'Focus' : 'Break'}${s.status === 'paused' ? ' (paused)' : ''}`
+    void desktop.setTrayTooltip(tip)
   }
 }
 
@@ -828,6 +900,7 @@ timer.onChange((s, prev) => {
   }
   if (s.status === 'idle' && prev.status !== 'idle') scheduleIdleReminder()
   if (s.status !== 'idle') idleReminder = false
+  if (s.status !== 'running') awayPrompt = false
   if (s.status !== prev.status || s.taskId !== prev.taskId || s.plan !== prev.plan) {
     renderControls()
     renderPresets()
@@ -848,13 +921,44 @@ tasks.onChange(() => {
 setInterval(() => {
   timer.tick()
   checkNudge()
-  if (timer.state.status === 'idle' && !idleReminder && nextIdleAt > 0 && Date.now() >= nextIdleAt) {
+  // On the desktop, wait until you are back at the PC before reminding you.
+  if (timer.state.status === 'idle' && !idleReminder && userPresent && nextIdleAt > 0 && Date.now() >= nextIdleAt) {
     idleReminder = true
     nextIdleAt = 0
     syncPrompt()
   }
   render()
 }, 250)
+
+// ---------- desktop app ----------
+async function toggleCompact() {
+  await desktop.setCompact(!desktop.isCompact())
+  renderControls()
+}
+
+if (desktop.isDesktop) {
+  document.body.classList.add('desktop')
+  desktop.onTrayAction((action) => {
+    const s = timer.state
+    if (action === 'start5' && s.status === 'idle') startPlan(BUILTIN_PRESETS[0])
+    else if (action === 'pause') s.status === 'running' ? timer.pause() : s.status === 'paused' && timer.resume()
+    else if (action === 'mini') void toggleCompact()
+  })
+  void desktop.getAutostart().then((on) => {
+    autostartOn = on
+    renderSettings()
+  })
+  // Check every 5 seconds how long the PC has had no keyboard or mouse input.
+  setInterval(async () => {
+    const idle = await desktop.systemIdleSeconds()
+    userPresent = idle < 60
+    const s = timer.state
+    if (!awayPrompt && settings.awayMin > 0 && s.status === 'running' && s.phase === 'focus' && idle >= settings.awayMin * 60) {
+      awayPrompt = true
+      syncPrompt()
+    }
+  }, 5000)
+}
 
 // ---------- boot ----------
 renderStyles()
