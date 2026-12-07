@@ -14,6 +14,7 @@ interface Settings extends AlertSettings {
   visual: VisualId
   nudgeMin: number // 0 = off
   idleRemindMin: number // 0 = off
+  awayReminder: boolean // notify when leaving the app while a focus block runs
 }
 const settings: Settings = {
   visual: 'pie',
@@ -22,6 +23,8 @@ const settings: Settings = {
   volume: 0.6,
   nudgeMin: 0,
   idleRemindMin: 15,
+  // On by default on phones and tablets, where leaving the app is the usual way to drift.
+  awayReminder: window.matchMedia('(pointer: coarse)').matches,
   ...load('settings', {}),
 }
 if (!(settings.visual in VISUALS)) settings.visual = 'pie'
@@ -332,6 +335,20 @@ function renderSettings() {
         },
       }),
       h('span', {}, settings.mode === 'silent' ? 'Flash harder if I ignore it' : 'Get louder if I ignore it'),
+    ),
+    h(
+      'label',
+      { class: 'setting check' },
+      h('input', {
+        type: 'checkbox',
+        checked: settings.awayReminder,
+        onChange: (e: Event) => {
+          settings.awayReminder = (e.target as HTMLInputElement).checked
+          saveSettings()
+          if (settings.awayReminder) alerter.unlock() // asks for notification permission
+        },
+      }),
+      h('span', {}, 'Remind me to come back if I leave during focus'),
     ),
     minuteSelect('Nudge me every', settings.nudgeMin, [0, 5, 10, 15, 20, 30], (v) => (settings.nudgeMin = v)),
     minuteSelect('Remind me if nothing is running for', settings.idleRemindMin, [0, 5, 10, 15, 30, 60], (v) => {
@@ -724,6 +741,34 @@ function checkNudge() {
     alerter.nudge(s.phase === 'focus' ? 'Focus check-in' : 'Break check-in', text, document.hidden && !mini)
   }
 }
+
+// ---------- "come back" reminder ----------
+// A phone pauses this page as soon as you switch apps, so the reminder is shown
+// right when you leave, through the service worker, and removed when you return.
+const AWAY_TAG = 'focus-timer-away'
+async function swRegistration() {
+  return 'serviceWorker' in navigator ? navigator.serviceWorker.getRegistration() : undefined
+}
+document.addEventListener('visibilitychange', async () => {
+  const reg = await swRegistration()
+  if (!reg) return
+  if (document.visibilityState === 'visible') {
+    for (const n of await reg.getNotifications({ tag: AWAY_TAG })) n.close()
+    return
+  }
+  const s = timer.state
+  if (!settings.awayReminder || s.status !== 'running' || s.phase !== 'focus' || mini) return
+  if (!('Notification' in window) || Notification.permission !== 'granted') return
+  const task = tasks.get(s.taskId)
+  const end = new Date(s.endsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  void reg.showNotification(task ? `Back to: ${task.title}` : 'Back to your focus block', {
+    body: `${formatMs(timer.remaining())} left, until ${end}. Tap to return.`,
+    tag: AWAY_TAG,
+    requireInteraction: true,
+    icon: 'icon-192.png',
+    badge: 'icon-192.png',
+  })
+})
 
 // ---------- render loop ----------
 let titleFlip = false

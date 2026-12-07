@@ -8,6 +8,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg'],
+      workbox: { importScripts: ['sw-extra.js'] },
       manifest: {
         name: 'Focus Timer',
         short_name: 'Focus Timer',
